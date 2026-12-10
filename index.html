@@ -148,7 +148,7 @@ textarea,pre{display:block;width:100%;margin:0;border:0;outline:0;background:tra
 
 <script>
 var $=function(i){return document.getElementById(i)};
-// СПИСОК API-КЛЮЧЕЙ Groq (console.groq.com/keys). Используются по очереди:
+// СПИСОК API-КЛЮЧЕЙ (ru-openrouter). Используются по очереди:
 // когда у одного кончаются лимиты (ошибка 429) или он не работает, сайт сам переходит на следующий.
 // Добавляйте сколько нужно, через запятую. Строки «ВСТАВЬТЕ_…» игнорируются.
 var API_KEYS=[
@@ -157,7 +157,13 @@ var API_KEYS=[
   "ВСТАВЬТЕ_КЛЮЧ_3"
 ];
 var keyIdx=0,keyBlockedUntil={};
-var MODEL="openai/gpt-oss-120b",MAX_TRIES=4;
+// Адрес API (OpenAI-совместимый). Если сервис вам дал другой адрес, впишите его первым в список.
+var API_BASES=["https://ru-openrouter.ru/api/v1","https://ru-openrouter.ru/v1","https://api.ru-openrouter.ru/v1","https://ru-openrouter.ru/openai/v1"],baseIdx=0;
+// Адрес вашего Cloudflare Worker-посредника (нужен, если браузер блокирует запросы: «Load failed»). Пример: "https://cpp.ИМЯ.workers.dev"
+var PROXY="";
+if(PROXY)API_BASES=[PROXY.replace(/\/$/,"")+"/api/v1",PROXY.replace(/\/$/,"")+"/v1"];
+// Название модели. Оставьте пустым ("") — сайт сам подберёт доступную модель.
+var MODEL="",MAX_TRIES=4;
 ["task","tin","tout","code"].forEach(function(id){
   var el=$(id),v=localStorage.getItem("cs_"+id);if(v)el.value=v;
   el.addEventListener("input",function(){localStorage.setItem("cs_"+id,el.value)});
@@ -202,28 +208,55 @@ function showRun(r){
 }
 
 // --- Claude ---
+async function pickModel(key){
+  try{
+    var rr=await fetch(API_BASES[baseIdx]+"/models",{headers:{"Authorization":"Bearer "+key}});
+    var dd=await rr.json(),ids=(dd.data||[]).map(function(m){return m.id}).filter(Boolean);
+    if(!ids.length)return "";
+    var pref=[/gpt-oss-120b/,/deepseek/,/llama.*70b/,/qwen/,/gpt-4o-mini/,/gemini.*flash/];
+    for(var i=0;i<pref.length;i++){var f=ids.filter(function(x){return pref[i].test(x)})[0];if(f)return f}
+    return ids[0];
+  }catch(e){return ""}
+}
+async function listModels(key){
+  try{
+    var rr=await fetch(API_BASES[baseIdx]+"/models",{headers:{"Authorization":"Bearer "+key}});
+    var dd=await rr.json(),ids=(dd.data||[]).map(function(m){return m.id});
+    if(ids.length)log("Доступные модели (впишите нужную в MODEL): "+ids.slice(0,25).join(", ")+(ids.length>25?" … и ещё "+(ids.length-25):""));
+  }catch(e){}
+}
 async function ask(messages,sysOverride){
   var keys=API_KEYS.map(function(k,n){return {k:(k||"").trim(),n:n+1}}).filter(function(x){return x.k&&x.k.indexOf("ВСТАВЬТЕ")!==0});
   if(!keys.length)throw new Error("В файле не вписан ни один API-ключ. Откройте файл в блокноте и вставьте ключ в список API_KEYS.");
   var sys=sysOverride||"Ты решаешь олимпиадные задачи на C++. Читай ввод из stdin через cin/scanf, выводи в stdout, без лишних подсказок и текста в выводе. СНАЧАЛА проверь условие. Если оно бессмысленно, противоречиво, невыполнимо или в нём не хватает данных (например, «квадратный круг», «найди площадь» без размеров, деление на ноль по условию), НЕ придумывай свою трактовку и НЕ дописывай условие за автора, не пиши код, а ответь одной строкой строго в формате: ОШИБКА: <короткая причина по-русски>. Если условие корректно, формат ответа: 1) краткое объяснение идеи (2–4 предложения, по-русски); 2) один полный компилируемый код в блоке ```cpp. Учитывай ограничения и крайние случаи из условия.";
-  var lastErr="",tried=0,now=Date.now();
+  var lastErr="",tried=0,now=Date.now(),autoTried=false;
   for(var step=0;step<keys.length;step++){
     var cur=keys[(keyIdx+step)%keys.length];
     if((keyBlockedUntil[cur.n]||0)>now)continue;
     tried++;
-    var r;
-    try{
-      r=await fetch("https://api.groq.com/openai/v1/chat/completions",{method:"POST",headers:{
-        "Content-Type":"application/json","Authorization":"Bearer "+cur.k},
-        body:JSON.stringify({model:MODEL,max_tokens:8000,messages:[{role:"system",content:sys}].concat(messages)})});
-    }catch(e){throw new Error("Нет связи с Groq: "+e.message)}
+    var r,bo={max_tokens:8000,messages:[{role:"system",content:sys}].concat(messages)},netErr="";
+    if(MODEL)bo.model=MODEL;
+    var body=JSON.stringify(bo);
+    for(var b=0;b<API_BASES.length;b++){
+      var bi=(baseIdx+b)%API_BASES.length;
+      try{
+        r=await fetch(API_BASES[bi]+"/chat/completions",{method:"POST",headers:{
+          "Content-Type":"application/json","Authorization":"Bearer "+cur.k},body:body});
+      }catch(e){netErr=e.message;r=null;continue}
+      if(r.status===404&&b<API_BASES.length-1){r=null;continue}
+      baseIdx=bi;break;
+    }
+    if(!r)throw new Error("Нет связи с API ("+(netErr||"адрес не найден")+"). Проверьте интернет и адрес в API_BASES. Если ошибка «Failed to fetch», сервис может не разрешать запросы из браузера (CORS).");
     if(r.ok){
       if(step>0){keyIdx=(keyIdx+step)%keys.length}
       var d=await r.json();
-      return d.choices[0].message.content||"";
+      var mm=d.choices[0].message;return mm.content||mm.reasoning||"";
     }
     var t="";try{var e=await r.json();t=(e.error&&e.error.message)||e.error||JSON.stringify(e)}catch(x){}
-    lastErr="Groq API "+r.status+": "+t;
+    lastErr="API "+r.status+": "+t;
+    if((r.status===400||r.status===404||r.status===422)&&/model/i.test(t)){
+      if(!autoTried){autoTried=true;var pm=await pickModel(cur.k);if(pm){MODEL=pm;log("Модель подобрана автоматически: "+pm);step--;continue}}
+      listModels(cur.k)}
     if(r.status===429||r.status===401||r.status===403||r.status===402){
       var wait;
       if(r.status!==429)wait=24*3600*1000;
