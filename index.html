@@ -93,6 +93,8 @@ textarea,pre{display:block;width:100%;margin:0;border:0;outline:0;background:tra
 .lib .r2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .lib .ghost.pri{border-color:var(--ac)}
 .lib .ghost:disabled{opacity:.6;cursor:wait}
+button:disabled,select:disabled{opacity:.55;cursor:not-allowed!important}
+body.busy textarea[readonly],body.busy input[readonly]{opacity:.7;cursor:not-allowed}
 </style>
 </head>
 <body data-bg="grid">
@@ -147,13 +149,22 @@ textarea,pre{display:block;width:100%;margin:0;border:0;outline:0;background:tra
 </aside>
 
 <script>
+// Защита: если браузер запрещает localStorage или буфер обмена, сайт всё равно работает.
+try{localStorage.getItem("x")}catch(e){try{Object.defineProperty(window,"localStorage",{value:{getItem:function(){return null},setItem:function(){},removeItem:function(){}}})}catch(e2){}}
+function copyText(t){
+  try{if(navigator.clipboard&&navigator.clipboard.writeText)return navigator.clipboard.writeText(t)}catch(e){}
+  var a=document.createElement("textarea");a.value=t;a.style.cssText="position:fixed;opacity:0";document.body.appendChild(a);a.select();
+  try{document.execCommand("copy")}catch(e){}document.body.removeChild(a);return Promise.resolve();
+}
+</script>
+<script>
 var $=function(i){return document.getElementById(i)};
 // СПИСОК API-КЛЮЧЕЙ (ru-openrouter). Используются по очереди:
 // когда у одного кончаются лимиты (ошибка 429) или он не работает, сайт сам переходит на следующий.
 // Добавляйте сколько нужно, через запятую. Строки «ВСТАВЬТЕ_…» игнорируются.
 var API_KEYS=[
   "sk_dbca6fe8c2976113626cbb0140f962e62b0e85968433b748",
-  "ВСТАВЬТЕ_КЛЮЧ_2",
+  "sk_45be140659cc00594d9350262c4958ac0b0336ec0cab91fd",
   "ВСТАВЬТЕ_КЛЮЧ_3"
 ];
 var keyIdx=0,keyBlockedUntil={};
@@ -246,7 +257,7 @@ async function ask(messages,sysOverride){
       if(r.status===404&&b<API_BASES.length-1){r=null;continue}
       baseIdx=bi;break;
     }
-    if(!r)throw new Error("Нет связи с API ("+(netErr||"адрес не найден")+"). Проверьте интернет и адрес в API_BASES. Если ошибка «Failed to fetch», сервис может не разрешать запросы из браузера (CORS).");
+    if(!r)throw new Error("Нет связи с API ("+(netErr||"адрес не найден")+"). Проверьте интернет и адрес в API_BASES. Если ошибка «Failed to fetch» или «Load failed», сервис, скорее всего, не разрешает запросы из браузера (CORS): тогда нужен посредник, впишите его адрес в PROXY.");
     if(r.ok){
       if(step>0){keyIdx=(keyIdx+step)%keys.length}
       var d=await r.json();
@@ -361,9 +372,9 @@ $("cReset").onclick=function(){S=Object.assign({},DEF);apply()};
 $("cRandom").onclick=function(){var ks=Object.keys(PR),fx=["grid","dots","gradient","scan","plain"],fu=Object.keys(FUI);
   S.preset=ks[Math.random()*ks.length|0];S.accent=hsl(Math.random()*360|0,75+Math.random()*20,52+Math.random()*8);
   S.fx=fx[Math.random()*fx.length|0];S.fui=fu[Math.random()*fu.length|0];S.r=Math.random()*26|0;apply()};
-$("cCopy").onclick=function(){navigator.clipboard.writeText(JSON.stringify(S));this.textContent="Готово ✓";var b=this;setTimeout(function(){b.textContent="Копировать"},1200)};
+$("cCopy").onclick=function(){copyText(JSON.stringify(S));this.textContent="Готово ✓";var b=this;setTimeout(function(){b.textContent="Копировать"},1200)};
 $("cPaste").onclick=function(){var t=prompt("Вставьте скопированные настройки:");if(!t)return;try{var o=JSON.parse(t);S=Object.assign({},DEF,o);apply()}catch(e){alert("Не получилось прочитать настройки")}};
-$("copy").onclick=function(){navigator.clipboard.writeText($("code").value);var b=this;b.textContent="Скопировано ✓";setTimeout(function(){b.textContent="⧉ Копировать код"},1200)};
+$("copy").onclick=function(){copyText($("code").value);var b=this;b.textContent="Скопировано ✓";setTimeout(function(){b.textContent="⧉ Копировать код"},1200)};
 window.setStage=function(n){var li=$("pipe").children;$("pipe").classList.remove("fail");
   for(var i=0;i<li.length;i++){li[i].className=(i+1<n||n>=4)?"done":(i+1===n?"active":"")}};
 window.uiVerdict=function(t,c){if(/^Работаю/.test(t))return;setStage(4);$("pipe").classList.toggle("fail",c==="e")};
@@ -434,6 +445,29 @@ $("libAI").onclick=async function(){
   }catch(e){$("log").textContent="";log("Не удалось придумать задачу: "+e.message,"e")}
   b.disabled=false;b.textContent="✨ Придумать (ИИ)";
 };
+})();
+</script>
+<script>
+// Блокировка: пока выполняется одна задача, вторую запустить нельзя.
+(function(){
+var $=function(i){return document.getElementById(i)};
+window.__busy=false;
+var DIS=["go","rerun","libLoad","libRnd","libAI","libCat","libTask","libDiff","std"];
+var RO=["task","tin","tout","code","libTopic"];
+function lock(on){
+  window.__busy=on;
+  DIS.forEach(function(id){var e=$(id);if(e)e.disabled=on});
+  RO.forEach(function(id){var e=$(id);if(e)e.readOnly=on});
+  document.body.classList.toggle("busy",on);
+}
+["go","rerun","libLoad","libRnd","libAI"].forEach(function(id){
+  var el=$(id),orig=el.onclick;
+  el.onclick=async function(){
+    if(window.__busy)return;
+    lock(true);
+    try{await orig.apply(this,arguments)}finally{lock(false)}
+  };
+});
 })();
 </script>
 </body>
